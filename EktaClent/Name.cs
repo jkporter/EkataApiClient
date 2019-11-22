@@ -1,8 +1,4 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Text;
-
-namespace EktaClent
+﻿namespace EkataClient
 {
     public class PII
     {
@@ -14,7 +10,7 @@ namespace EktaClent
 
         public Address Address { get; set; }
 
-        public string Phone { get; set; }
+        public Phone Phone { get; set; }
 
         public string EmailAddress { get; set; }
 

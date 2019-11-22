@@ -1,33 +1,14 @@
-﻿using System;
-using System.Net;
-using NodaTime;
+﻿using System.Net.Http;
 
-namespace EktaClent
+namespace EkataClient
 {
     class Program
     {
         static void Main(string[] args)
         {
-            var c = new Client();
+            var c = new EkataClient(new HttpClient());
 
-            c.IdentityCheck("95285489a80b059a7f0be7147ba211f1",
-                new LocalDateTime(2015, 3, 3, 12, 45),
-                new LocalDate(2019, 12, 4),
-                new PII()
-                {
-                    Name = "Waidong L Syrws",
-                    Address = new Address
-                    {
-                        City = "Redwood City"
-                    }
-                }, new PII()
-                {
-                    Name = "Waidong L Syrws",
-                    Address = new Address
-                    {
-                        City = "Redwood City"
-                    }
-                }, IPAddress.Parse("192.168.1.1"));
+            var s = c.PhoneIntelligenceAsync("5b1d629a6a874deeb86ef6f4cbcdf260", new Phone("2069735100")).GetAwaiter().GetResult();
         }
     }
 }
