@@ -14,12 +14,12 @@
 
         public string CountryName { get; set; }
 
-        public LineType? LineType { get; set; }
+        //public LineType? LineType { get; set; }
 
         public string Carrier { get; set; }
 
-        public bool? IsPrePaid { get; set; }
+        //public bool? IsPrePaid { get; set; }
 
-        public string[] Warnings { get; set; }
+        //public string[] Warnings { get; set; }
     }
 }

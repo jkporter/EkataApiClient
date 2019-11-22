@@ -8,6 +8,7 @@ using System.Runtime.InteropServices.ComTypes;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using Dahomey.Cbor;
 using EkataClient.Models;
 using Humanizer;
 using Microsoft.Extensions.Caching.Distributed;
@@ -22,9 +23,11 @@ namespace EkataClient
         private readonly IDistributedCache _cache;
         private readonly JsonSerializer _serializer;
 
+        protected AsyncDuplicateLock _asyncDuplicateLock = new AsyncDuplicateLock();
+
         public Uri BaseUri = new Uri("https://api.ekata.com");
 
-        public EkataCachingClient(HttpClient httpClient, IDistributedCache cache):base(httpClient)
+        public EkataCachingClient(HttpClient httpClient, IDistributedCache cache) : base(httpClient)
         {
             _httpClient = httpClient;
             _cache = cache;
@@ -34,145 +37,115 @@ namespace EkataClient
             };
         }
 
-        public virtual Task<object> IdentityCheckAsync(string apiKey, string transactionId = null,
-            LocalDateTime? transactionTime = null,
-            LocalDate? transactionDate = null,
-            PII primary = null,
-            PII secondary = null,
-            IPAddress ipAddress = null,
-            CancellationToken cancellationToken = default,
-            params (string Name, object Value)[] customParameters
-        )
+        protected override async Task<T> MakeRequestAsync<T>(string path, string apiKey, IEnumerable<(string Name, object Value)> queryParameters, IEnumerable<(string Name, object Value)> passThroughParameters = null, CancellationToken cancellationToken = default)
         {
-            var queryParameters = ToTuples(
-                (nameof(apiKey), apiKey),
-                (nameof(transactionId), transactionId),
-                (nameof(transactionTime), transactionTime),
-                (nameof(transactionDate), transactionDate),
-                (nameof(primary), primary),
-                (nameof(secondary), secondary),
-                (nameof(ipAddress), ipAddress));
+            var key = CreateCacheKey(path, apiKey, queryParameters);
+            var cached = await _cache.GetAsync(key, cancellationToken).ConfigureAwait(false);
+            if (cached != null)
+                return await DeserializeAsync<T>(cached).ConfigureAwait(false);
 
-            var passThroughParameters = ToTuples(customParameters);
-
-            return MakeRequestAsync<object>("/3.3/identity_check", queryParameters, passThroughParameters, cancellationToken);
-        }
-
-        public virtual Task<PhoneIntelligenceResponse> PhoneIntelligenceAsync(string apiKey, Phone phone = null, CancellationToken cancellationToken = default, params (string Name, object Value)[] customParameters)
-        {
-            var queryParameters = ToTuples((nameof(apiKey), apiKey), (nameof(phone), phone));
-            var passThroughParameters = ToTuples(customParameters);
-
-            return MakeRequestAsync<PhoneIntelligenceResponse>("/3.0/phone_intel", queryParameters, passThroughParameters, cancellationToken);
-        }
-        
-        private class PiiParameterOrder : Comparer<string>
-        {
-            public override int Compare(string x, string y)
+            using (await _asyncDuplicateLock.LockAsync(key).ConfigureAwait(false))
             {
-                if (x.StartsWith("primary.") && y.StartsWith("secondary.") || x.StartsWith("secondary.") && y.StartsWith("primary."))
-                    return x.Split('.').Length - y.Split('.').Length;
+                cached = await _cache.GetAsync(key, cancellationToken).ConfigureAwait(false);
+                if (cached != null)
+                    return await DeserializeAsync<T>(cached).ConfigureAwait(false);
 
-                return 0;
+                var result = await base
+                    .MakeRequestAsync<T>(path, apiKey, queryParameters, passThroughParameters, cancellationToken)
+                    .ConfigureAwait(false);
+
+                await _cache.SetAsync(key, await SerializeAsync(result).ConfigureAwait(false), token: cancellationToken);
+
+                return result;
             }
         }
 
-        private async Task<T> MakeRequestAsync<T>(string path, string apiKey, IEnumerable<(string Name, string Value)> queryParameters, IEnumerable<(string Name, string Value)> passThroughParameters = null, CancellationToken cancellationToken = default)
+        protected string CreateCacheKey(string path, string apiKey,
+            IEnumerable<(string Name, object Value)> queryParameters)
         {
-            
-            var cached = await _cache.GetAsync("", cancellationToken);
-
-            return await base.MakeRequestAsync(path, apiKey, queryParameters, passThroughParameters)
-                .ConfigureAwait(false);
-
-
+            return $"EkataApi:{path}";
         }
 
-        static IEnumerable<(string Name, string Value)> ToTuples(params (string Name, object Value)[] queryParameters)
+        private async Task<byte[]> SerializeAsync<T>(T obj)
         {
-            return ToTuples(null, queryParameters)
-                .OrderBy(t => t.Name, new PiiParameterOrder());
+            await using var ms = new MemoryStream();
+            await using var sw = new StreamWriter(ms);
+            _serializer.Serialize(sw, obj);
+            return ms.ToArray();
         }
 
-        static IEnumerable<(string Name, string Value)> ToTuples(string prefix, params (string Name, object Value)[] queryParameters)
+        private Task<T> DeserializeAsync<T>(byte[] bytes)
         {
-            foreach (var queryParameter in queryParameters)
+            using var ms = new MemoryStream(bytes);
+            using var sr = new StreamReader(ms);
+            using var jr = new JsonTextReader(sr);
+
+            return Task.FromResult(_serializer.Deserialize<T>(jr));
+        }
+        public sealed class AsyncDuplicateLock
+        {
+            private sealed class RefCounted<T>
             {
-                if (queryParameter.Item2 == null)
-                    continue;
-
-                var name = (prefix == null ? string.Empty : prefix + ".") + queryParameter.Name.Underscore();
-
-                switch (queryParameter.Value)
+                public RefCounted(T value)
                 {
-                    case string s:
-                        yield return (name, s);
-                        break;
-                    case IPAddress ipAddress:
-                        yield return (name, ipAddress.ToString());
-                        break;
-                    case LocalDateTime time:
-                        yield return (name, time.ToString("yyyy-MM-dd hh:mm", null));
-                        break;
-                    case LocalDate date:
-                        yield return (name, date.ToString("yyyy-MM-dd", null));
-                        break;
-                    default:
-                        if (queryParameter.Value is Phone)
-                            yield return (name, queryParameter.Value.ToString());
+                    RefCount = 1;
+                    Value = value;
+                }
 
-                        var tuples = ToTuples(name,
-                            queryParameter.Value.GetType().GetProperties()
-                                .Select(p => (p.Name, p.GetValue(queryParameter.Value))).ToArray());
-                        foreach (var tuple in tuples)
-                            yield return tuple;
-                        break;
+                public int RefCount { get; set; }
+                public T Value { get; private set; }
+            }
+
+            private static readonly Dictionary<object, RefCounted<SemaphoreSlim>> SemaphoreSlims
+                = new Dictionary<object, RefCounted<SemaphoreSlim>>();
+
+            private SemaphoreSlim GetOrCreate(object key)
+            {
+                RefCounted<SemaphoreSlim> item;
+                lock (SemaphoreSlims)
+                {
+                    if (SemaphoreSlims.TryGetValue(key, out item))
+                    {
+                        ++item.RefCount;
+                    }
+                    else
+                    {
+                        item = new RefCounted<SemaphoreSlim>(new SemaphoreSlim(1, 1));
+                        SemaphoreSlims[key] = item;
+                    }
+                }
+                return item.Value;
+            }
+
+            public IDisposable Lock(object key)
+            {
+                GetOrCreate(key).Wait();
+                return new Releaser { Key = key };
+            }
+
+            public async Task<IDisposable> LockAsync(object key)
+            {
+                await GetOrCreate(key).WaitAsync().ConfigureAwait(false);
+                return new Releaser { Key = key };
+            }
+
+            private sealed class Releaser : IDisposable
+            {
+                public object Key { get; set; }
+
+                public void Dispose()
+                {
+                    RefCounted<SemaphoreSlim> item;
+                    lock (SemaphoreSlims)
+                    {
+                        item = SemaphoreSlims[Key];
+                        --item.RefCount;
+                        if (item.RefCount == 0)
+                            SemaphoreSlims.Remove(Key);
+                    }
+                    item.Value.Release();
                 }
             }
-        }
-
-        static string ByteSerialize(IEnumerable<byte> input)
-        {
-            var output = new StringBuilder();
-            foreach (var b in input)
-            {
-                if (b == 0x20)
-                    output.Append('+');
-                else if (b == 0x2A)
-                    output.Append('*');
-                else if (b == 0x2D)
-                    output.Append('-');
-                else if (b == 0x2E)
-                    output.Append('.');
-                else if (b >= 0x30 && b <= 0x39 || b >= 0x41 && b <= 0x5A || b == 0x5F || b >= 0x61 && b <= 0x7A)
-                    output.Append((char) b);
-                else
-                    output.Append($"%{b:X2}");
-            }
-
-            return output.ToString();
-        }
-        
-        static string Serialize(IEnumerable<(string Name, string Value)> tuples)
-        {
-            var encoding = Encoding.UTF8;
-            var output = new StringBuilder();
-
-            var first = true;
-            foreach (var tuple in tuples)
-            {
-                var name = ByteSerialize(encoding.GetBytes(tuple.Name));
-                var value = ByteSerialize(encoding.GetBytes(tuple.Value));
-
-                if (first)
-                    first = false;
-                else
-                    output.Append('&');
-
-                output.Append($"{name}={value}");
-            }
-
-            return output.ToString();
         }
     }
 }

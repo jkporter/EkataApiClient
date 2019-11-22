@@ -74,11 +74,12 @@ namespace EkataClient
             }
         }
 
-        protected async Task<T> MakeRequestAsync<T>(string path, string apiKey, IEnumerable<(string Name, object Value)> queryParameters, IEnumerable<(string Name, object Value)> passThroughParameters = null, CancellationToken cancellationToken = default)
+        protected virtual async Task<T> MakeRequestAsync<T>(string path, string apiKey, IEnumerable<(string Name, object Value)> queryParameters, IEnumerable<(string Name, object Value)> passThroughParameters = null, CancellationToken cancellationToken = default)
         {
-            var tuples = ToTuples(Enumerable.Repeat<(string Name, object Value)>(("apiKey", (object)apiKey), 1)
-                .Concat(queryParameters)
-                .Concat(passThroughParameters ?? Enumerable.Empty<(string, object)>()));
+            var tuples = ToTuples(Enumerable.Repeat<(string Name, object Value)>(("apiKey", apiKey as object), 1)
+                .Concat(queryParameters).Concat(passThroughParameters ?? Enumerable.Empty<(string, object)>())
+                .ToArray());
+
             var uri = new Uri(new Uri(BaseUri, path), $"?{Serialize(tuples)}");
             var response = await _httpClient.GetAsync(uri, cancellationToken);
 
@@ -88,13 +89,13 @@ namespace EkataClient
             return _serializer.Deserialize<T>(jsonReader);
         }
 
-        static IEnumerable<(string Name, string Value)> ToTuples(params (string Name, object Value)[] queryParameters)
+        protected static IEnumerable<(string Name, string Value)> ToTuples(params (string Name, object Value)[] queryParameters)
         {
             return ToTuples(null, queryParameters)
                 .OrderBy(t => t.Name, new PiiParameterOrder());
         }
 
-        static IEnumerable<(string Name, string Value)> ToTuples(string prefix, params (string Name, object Value)[] queryParameters)
+        private static IEnumerable<(string Name, string Value)> ToTuples(string prefix, params (string Name, object Value)[] queryParameters)
         {
             foreach (var queryParameter in queryParameters)
             {
@@ -131,7 +132,7 @@ namespace EkataClient
             }
         }
 
-        static string ByteSerialize(IEnumerable<byte> input)
+        protected static string ByteSerialize(IEnumerable<byte> input)
         {
             var output = new StringBuilder();
             foreach (var b in input)
@@ -153,7 +154,7 @@ namespace EkataClient
             return output.ToString();
         }
         
-        static string Serialize(IEnumerable<(string Name, string Value)> tuples)
+        protected static string Serialize(IEnumerable<(string Name, string Value)> tuples)
         {
             var encoding = Encoding.UTF8;
             var output = new StringBuilder();
