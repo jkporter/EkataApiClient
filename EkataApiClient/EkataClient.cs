@@ -9,6 +9,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using EkataClient.Models;
 using Humanizer;
+using Microsoft.Extensions.Options;
 using Newtonsoft.Json;
 using NodaTime;
 
@@ -17,20 +18,20 @@ namespace EkataClient
     public class EkataClient
     {
         private readonly HttpClient _httpClient;
+        private readonly IOptions<EkataApiOptions> _options;
         private readonly JsonSerializer _serializer;
 
-        public Uri BaseUri = new Uri("https://api.ekata.com");
-
-        public EkataClient(HttpClient httpClient)
+        public EkataClient(HttpClient httpClient, IOptions<EkataApiOptions> options)
         {
             _httpClient = httpClient;
+            _options = options;
             _serializer = new JsonSerializer
             {
                 ContractResolver = new UnderscorePropertyContractResolver()
             };
         }
 
-        public virtual Task<object> IdentityCheckAsync(string apiKey, string transactionId = null,
+        public virtual Task<object> IdentityCheckAsync(string transactionId = null,
             LocalDateTime? transactionTime = null,
             LocalDate? transactionDate = null,
             PII primary = null,
@@ -43,7 +44,6 @@ namespace EkataClient
 
             var queryParameters = new (string Name, object Value)[]
             {
-                (nameof(apiKey), apiKey),
                 (nameof(transactionId), transactionId),
                 (nameof(transactionTime), transactionTime),
                 (nameof(transactionDate), transactionDate),
@@ -52,14 +52,14 @@ namespace EkataClient
                 (nameof(ipAddress), ipAddress)
             };
 
-            return MakeRequestAsync<object>("/3.3/identity_check", apiKey, queryParameters, customParameters,
+            return MakeRequestAsync<object>("/3.3/identity_check", _options.Value.IdentityCheckApiKey, queryParameters, customParameters,
                 cancellationToken);
         }
 
-        public virtual Task<PhoneIntelligenceResponse> PhoneIntelligenceAsync(string apiKey, Phone phone = null, CancellationToken cancellationToken = default, params (string Name, object Value)[] customParameters)
+        public virtual Task<PhoneIntelligenceResponse> PhoneIntelligenceAsync(Phone phone, CancellationToken cancellationToken = default, params (string Name, object Value)[] customParameters)
         {
             var queryParameters = new (string Name, object Vaule)[] {(nameof(phone), phone)};
-            return MakeRequestAsync<PhoneIntelligenceResponse>("/3.0/phone_intel", apiKey, queryParameters,
+            return MakeRequestAsync<PhoneIntelligenceResponse>("/3.0/phone_intel", _options.Value.PhoneIntelligenceApiKey, queryParameters,
                 customParameters, cancellationToken);
         }
         
@@ -80,13 +80,12 @@ namespace EkataClient
                 .Concat(queryParameters).Concat(passThroughParameters ?? Enumerable.Empty<(string, object)>())
                 .ToArray());
 
-            var uri = new Uri(new Uri(BaseUri, path), $"?{Serialize(tuples)}");
+            var uri = new Uri(new Uri(new Uri(_options.Value.BaseUrl), path), $"?{ApplicationXWwwFormUrlencodedSerialize(tuples)}");
             var response = await _httpClient.GetAsync(uri, cancellationToken);
 
-            using var reader = new StreamReader(await response.Content.ReadAsStreamAsync().ConfigureAwait(false));
-            using var jsonReader = new JsonTextReader(reader);
-
-            return _serializer.Deserialize<T>(jsonReader);
+            using (var reader = new StreamReader(await response.Content.ReadAsStreamAsync().ConfigureAwait(false)))
+            using (var jsonReader = new JsonTextReader(reader))
+                return _serializer.Deserialize<T>(jsonReader);
         }
 
         protected static IEnumerable<(string Name, string Value)> ToTuples(params (string Name, object Value)[] queryParameters)
@@ -99,7 +98,7 @@ namespace EkataClient
         {
             foreach (var queryParameter in queryParameters)
             {
-                if (queryParameter.Item2 == null)
+                if (queryParameter.Value == null)
                     continue;
 
                 var name = (prefix == null ? string.Empty : prefix + ".") + queryParameter.Name.Underscore();
@@ -132,7 +131,7 @@ namespace EkataClient
             }
         }
 
-        protected static string ByteSerialize(IEnumerable<byte> input)
+        protected static string ApplicationXWwwFormUrlencodedByteSerialize(IEnumerable<byte> input)
         {
             var output = new StringBuilder();
             foreach (var b in input)
@@ -154,7 +153,7 @@ namespace EkataClient
             return output.ToString();
         }
         
-        protected static string Serialize(IEnumerable<(string Name, string Value)> tuples)
+        protected static string ApplicationXWwwFormUrlencodedSerialize(IEnumerable<(string Name, string Value)> tuples)
         {
             var encoding = Encoding.UTF8;
             var output = new StringBuilder();
@@ -162,8 +161,8 @@ namespace EkataClient
             var first = true;
             foreach (var tuple in tuples)
             {
-                var name = ByteSerialize(encoding.GetBytes(tuple.Name));
-                var value = ByteSerialize(encoding.GetBytes(tuple.Value));
+                var name = ApplicationXWwwFormUrlencodedByteSerialize(encoding.GetBytes(tuple.Name));
+                var value = ApplicationXWwwFormUrlencodedByteSerialize(encoding.GetBytes(tuple.Value));
 
                 if (first)
                     first = false;

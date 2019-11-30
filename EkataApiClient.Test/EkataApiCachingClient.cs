@@ -2,34 +2,25 @@
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Net;
 using System.Net.Http;
-using System.Runtime.InteropServices.ComTypes;
-using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
-using Dahomey.Cbor;
-using EkataClient.Models;
-using Humanizer;
 using Microsoft.Extensions.Caching.Distributed;
+using Microsoft.Extensions.Options;
 using Newtonsoft.Json;
-using NodaTime;
 
 namespace EkataClient
 {
     public class EkataCachingClient : EkataClient
     {
-        private readonly HttpClient _httpClient;
         private readonly IDistributedCache _cache;
         private readonly JsonSerializer _serializer;
 
-        protected AsyncDuplicateLock _asyncDuplicateLock = new AsyncDuplicateLock();
+        private readonly AsyncDuplicateLock _asyncDuplicateLock = new AsyncDuplicateLock();
 
-        public Uri BaseUri = new Uri("https://api.ekata.com");
-
-        public EkataCachingClient(HttpClient httpClient, IDistributedCache cache) : base(httpClient)
+        public EkataCachingClient(HttpClient httpClient, IOptions<EkataApiOptions> options, IDistributedCache cache) :
+            base(httpClient, options)
         {
-            _httpClient = httpClient;
             _cache = cache;
             _serializer = new JsonSerializer
             {
@@ -37,52 +28,57 @@ namespace EkataClient
             };
         }
 
-        protected override async Task<T> MakeRequestAsync<T>(string path, string apiKey, IEnumerable<(string Name, object Value)> queryParameters, IEnumerable<(string Name, object Value)> passThroughParameters = null, CancellationToken cancellationToken = default)
+        protected override async Task<T> MakeRequestAsync<T>(string path, string apiKey,
+            IEnumerable<(string Name, object Value)> queryParameters,
+            IEnumerable<(string Name, object Value)> passThroughParameters = null,
+            CancellationToken cancellationToken = default)
         {
-            var key = CreateCacheKey(path, apiKey, queryParameters);
+            var key = await CreateCacheKeyAsync(path, queryParameters, cancellationToken).ConfigureAwait(false);
             var cached = await _cache.GetAsync(key, cancellationToken).ConfigureAwait(false);
             if (cached != null)
-                return await DeserializeAsync<T>(cached).ConfigureAwait(false);
+                return await DeserializeAsync<T>(cached, cancellationToken).ConfigureAwait(false);
 
             using (await _asyncDuplicateLock.LockAsync(key).ConfigureAwait(false))
             {
                 cached = await _cache.GetAsync(key, cancellationToken).ConfigureAwait(false);
                 if (cached != null)
-                    return await DeserializeAsync<T>(cached).ConfigureAwait(false);
+                    return await DeserializeAsync<T>(cached, cancellationToken).ConfigureAwait(false);
 
                 var result = await base
                     .MakeRequestAsync<T>(path, apiKey, queryParameters, passThroughParameters, cancellationToken)
                     .ConfigureAwait(false);
 
-                await _cache.SetAsync(key, await SerializeAsync(result).ConfigureAwait(false), token: cancellationToken);
+                await _cache.SetAsync(key, await SerializeAsync(result, cancellationToken).ConfigureAwait(false), token: cancellationToken);
 
                 return result;
             }
         }
 
-        protected string CreateCacheKey(string path, string apiKey,
-            IEnumerable<(string Name, object Value)> queryParameters)
+        protected async Task<string> CreateCacheKeyAsync(string path,
+            IEnumerable<(string Name, object Value)> queryParameters, CancellationToken cancellationToken = default)
         {
-            return $"EkataApi:{path}";
+            var queryParams = ApplicationXWwwFormUrlencodedSerialize(ToTuples(queryParameters.ToArray()));
+            return $"EkataApi|{path}?{queryParams}";
         }
 
-        private async Task<byte[]> SerializeAsync<T>(T obj)
+        private Task<byte[]> SerializeAsync<T>(T obj, CancellationToken cancellationToken = default)
         {
-            await using var ms = new MemoryStream();
-            await using var sw = new StreamWriter(ms);
-            _serializer.Serialize(sw, obj);
-            return ms.ToArray();
+            using (var ms = new MemoryStream())
+            using (var sw = new StreamWriter(ms))
+            {
+                _serializer.Serialize(sw, obj);
+                return Task.FromResult(ms.ToArray());
+            }
         }
 
-        private Task<T> DeserializeAsync<T>(byte[] bytes)
+        private Task<T> DeserializeAsync<T>(byte[] bytes, CancellationToken cancellationToken = default)
         {
-            using var ms = new MemoryStream(bytes);
-            using var sr = new StreamReader(ms);
-            using var jr = new JsonTextReader(sr);
-
-            return Task.FromResult(_serializer.Deserialize<T>(jr));
+            using (var ms = new MemoryStream(bytes))
+            using (var sr = new StreamReader(ms))
+            using (var jr = new JsonTextReader(sr))
+                return Task.FromResult(_serializer.Deserialize<T>(jr));
         }
-        public sealed class AsyncDuplicateLock
+        private sealed class AsyncDuplicateLock
         {
             private sealed class RefCounted<T>
             {
@@ -93,7 +89,7 @@ namespace EkataClient
                 }
 
                 public int RefCount { get; set; }
-                public T Value { get; private set; }
+                public T Value { get; }
             }
 
             private static readonly Dictionary<object, RefCounted<SemaphoreSlim>> SemaphoreSlims
