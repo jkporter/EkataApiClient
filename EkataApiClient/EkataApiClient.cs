@@ -5,30 +5,27 @@ using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Text;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using EkataClient;
 using EkataClient.Models;
 using Humanizer;
 using Microsoft.Extensions.Options;
-using Newtonsoft.Json;
 using NodaTime;
 
-namespace EkataClient
+namespace EkataApiClient
 {
-    public class EkataClient
+    public partial class EkataApiClient
     {
         private readonly HttpClient _httpClient;
         private readonly IOptions<EkataApiOptions> _options;
-        private readonly JsonSerializer _serializer;
 
-        public EkataClient(HttpClient httpClient, IOptions<EkataApiOptions> options)
+        public EkataApiClient(HttpClient httpClient, IOptions<EkataApiOptions> options)
         {
             _httpClient = httpClient;
             _options = options;
-            _serializer = new JsonSerializer
-            {
-                ContractResolver = new UnderscorePropertyContractResolver()
-            };
+            
         }
 
         public virtual Task<object> IdentityCheckAsync(string transactionId = null,
@@ -37,8 +34,8 @@ namespace EkataClient
             PII primary = null,
             PII secondary = null,
             IPAddress ipAddress = null,
-            CancellationToken cancellationToken = default,
-            params (string Name, object Value)[] customParameters
+            (string Name, object Value)[] customParameters = null,
+            CancellationToken cancellationToken = default
         )
         {
 
@@ -83,9 +80,12 @@ namespace EkataClient
             var uri = new Uri(new Uri(new Uri(_options.Value.BaseUrl), path), $"?{ApplicationXWwwFormUrlencodedSerialize(tuples)}");
             var response = await _httpClient.GetAsync(uri, cancellationToken);
 
-            using (var reader = new StreamReader(await response.Content.ReadAsStreamAsync().ConfigureAwait(false)))
-            using (var jsonReader = new JsonTextReader(reader))
-                return _serializer.Deserialize<T>(jsonReader);
+            var options = new JsonSerializerOptions
+            {
+                PropertyNamingPolicy = new UnderscoreNamingPolicy()
+            };
+
+            return await JsonSerializer.DeserializeAsync<T>(await response.Content.ReadAsStreamAsync().ConfigureAwait(false), options, cancellationToken);
         }
 
         protected static IEnumerable<(string Name, string Value)> ToTuples(params (string Name, object Value)[] queryParameters)

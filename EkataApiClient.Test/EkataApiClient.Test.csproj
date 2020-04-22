@@ -95,7 +95,6 @@
     <Reference Include="System.Xml" />
   </ItemGroup>
   <ItemGroup>
-    <Compile Include="EkataCachingClient.cs" />
     <Compile Include="Program.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />
   </ItemGroup>
@@ -104,6 +103,10 @@
     <None Include="packages.config" />
   </ItemGroup>
   <ItemGroup>
+    <ProjectReference Include="..\EkataApiClient\EkataApiClient.csproj">
+      <Project>{DA6D789C-B868-4FD7-98B9-6590D0BECFDE}</Project>
+      <Name>EkataApiClient</Name>
+    </ProjectReference>
     <ProjectReference Include="..\EktaClent\EkataClient.csproj">
       <Project>{65a3845b-6069-49b4-9816-55e944dfbe0a}</Project>
       <Name>EkataClient</Name>

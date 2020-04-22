@@ -1,4 +1,4 @@
-﻿namespace EkataClient
+﻿namespace EkataClient.Models
 {
     public class Phone
     {

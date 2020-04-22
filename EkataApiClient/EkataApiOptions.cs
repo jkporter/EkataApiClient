@@ -4,11 +4,11 @@ namespace EkataClient
 {
     public class EkataApiOptions : IOptions<EkataApiOptions>
     {
-        public static string USWestBaseUrl = "https://api.ekata.com";
+        public const string USWestBaseUrl = "https://api.ekata.com";
 
-        public static string USWestBaseUrl2 = "https://us-west.api.ekata.com/";
+        public const string USWestBaseUrl2 = "https://us-west.api.ekata.com/";
 
-        public static string EUCentralBaseUrl = "https://eu-central.api.ekata.com/";
+        public const string EUCentralBaseUrl = "https://eu-central.api.ekata.com/";
 
         public string BaseUrl { get; set; }
 
